@@ -5,3 +5,8 @@ The installer copies it from your own FL Studio install or Arturia download and 
 edits (removes one import line; drops the '# name=' line of the entry file).
 
 Ideas (no code) from z-midi-console and fls-pilot by zorroukk (MIT).
+
+Additional credit: Nacho (@zorroukk), author of [Z's MIDI Console](https://github.com/zorroukk/z-midi-console).
+This project uses ideas only; no z-midi-console code is included. The original MIT license,
+including `Copyright (c) 2026 nicho`, remains at
+[upstream LICENSE](https://github.com/zorroukk/z-midi-console/blob/master/LICENSE).
