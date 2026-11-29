@@ -2,6 +2,9 @@
 
 Control FL Studio from an **Arturia KeyLab Essential 61 (mk1)**, with knobs and faders that follow whatever plugin you're working on. It can also be driven by **AI agents** (Claude, Codex or anything that speaks MCP).
 
+> **Credit:** With thanks to Nacho (@zorroukk) for ideas from
+> [Z's MIDI Console](https://github.com/zorroukk/z-midi-console).
+
 ## What you need
 - Windows with **FL Studio 2026** (the scripts use FL's Python MIDI scripting).
 - An Arturia KeyLab Essential 61 (mk1). Other controllers can use the `generic` profile and *learn* mode.
