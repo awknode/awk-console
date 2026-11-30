@@ -157,7 +157,14 @@ def _cmd_ping(req):
 
 
 def _cmd_info(req):
-    out = {}
+    out = {"build": BUILD}
+    for key, mod, fn in (("project_title", general, "getProjectTitle"), ("window_title", ui, "getProgTitle")):
+        f = getattr(mod, fn, None)
+        if callable(f):
+            try:
+                out[key] = f()
+            except Exception:
+                out[key] = None
     for key, fn in (("focused_caption", getattr(ui, "getFocusedFormCaption", None)),
                     ("focused_plugin", getattr(ui, "getFocusedPluginName", None))):
         if callable(fn):
@@ -966,7 +973,7 @@ def _pump_pending():
 # Only CCs that a profile maps are consumed (event.handled = True). Notes,
 # pitch bend, aftertouch and unmapped CCs always pass through to FL.
 
-BUILD = "awknode-console-0.2.1"  # keep in step with connector VERSION (tests check)
+BUILD = "awknode-console-0.3.0"  # keep in step with connector VERSION (tests check)
 _PASS = object()  # _hw_perform result: leave this message to FL / the host script
 PROFILES_DIR = os.path.join(FILE_DIR, "profiles")
 ACTIVE_NAME = "active_profile.txt"
@@ -974,7 +981,7 @@ MAX_EVENTS = 128
 MAX_SEEN = 32
 
 TARGET_KINDS = ("focused_param", "plugin_param", "mixer_volume", "mixer_pan", "channel_volume", "channel_pan",
-                "selected_volume", "selected_pan", "transport", "bank", "agent", "none")
+                "selected_volume", "selected_pan", "transport", "bank", "agent", "ab_toggle", "none")
 TRANSPORT_ACTIONS = ("play", "stop", "record", "loop", "toggle_play")
 CC_MODES = ("abs", "rel64", "rel2c", "relsm", "button")
 
@@ -1027,8 +1034,8 @@ def _hw_validate(profile):
             if ("note", nch, note) in keys:
                 raise ValueError("%s: channel %d note %d is already used" % (cid, nch, note))
             keys.add(("note", nch, note))
-            if (c.get("target") or {}).get("kind") != "agent":
-                raise ValueError("%s: note (pad) controls can only target kind 'agent'" % cid)
+            if (c.get("target") or {}).get("kind") not in ("agent", "ab_toggle"):
+                raise ValueError("%s: note (pad) controls can only target kind 'agent' or 'ab_toggle'" % cid)
             if (c.get("target") or {}).get("tap") not in (None, "undo"):
                 raise ValueError("%s: agent 'tap' can only be 'undo'" % cid)
         cc = c.get("cc")
@@ -1321,6 +1328,8 @@ def _hw_perform(control, data2):
         if k == "bank":
             _hw["bank"] = max(0, _hw["bank"] + t["step"])
             return "bank %d" % _hw["bank"]
+        if k == "ab_toggle":
+            return _ab_toggle()["did"]
         if k == "agent":
             ev = {"id": control["id"], "name": t.get("name", control["id"]), "ts": round(time.time(), 3)}
             _hw["events"].append(ev)
@@ -1515,7 +1524,7 @@ def _cmd_hw_map(req):
     if not hit:
         raise ValueError("no control %r; ids: %s" % (cid, [c["id"] for c in new["controls"]]))
     c = hit[0]
-    for f in ("target", "cc", "channel", "mode", "label", "invert", "range", "speed"):
+    for f in ("target", "cc", "note", "channel", "mode", "label", "invert", "range", "speed"):
         if f in req:
             c[f] = req[f]
     _hw_apply_profile(_hw["name"], new)
@@ -1593,7 +1602,114 @@ _HW_HELP = {
     "hw.simulate": "cc, value, channel? -> run a CC through the mapping without hardware",
 }
 
+# ---- A/B: flip the focused plugin's own Bypass, level-matched -----------------------
+# FL's mixer-slot bypass can't be read back reliably from a script (fx.bypass is off),
+# but every awk studios plugin (and many others) exposes a "Bypass" parameter. A stored
+# offset (ab.set_offset, measured by the connector's ab.match) moves the track fader
+# while the plugin is bypassed so A and B play at the same level, then puts it back.
+AB_FILE = "ab_offsets.json"
+_ab = {"offsets": None, "comp": {}}   # offsets: {"track:slot": dB}; comp: {"track:slot": (norm before, norm after)}
+
+
+def _ab_offsets():
+    if _ab["offsets"] is None:
+        try:
+            _ab["offsets"] = json.loads(_file_read(os.path.join(FILE_DIR, AB_FILE)))
+        except Exception:
+            _ab["offsets"] = {}
+    return _ab["offsets"]
+
+
+def _ab_bypass_param(idx, slot):
+    name = _hw_plugin_name(idx, slot)
+    key = (name, idx, slot, "\x00bypass")
+    hit = _param_cache.get(key)
+    if hit is None:
+        hit = -1
+        for p in range(min(plugins.getParamCount(idx, slot), PARAM_SCAN_LIMIT)):
+            if str(plugins.getParamName(p, idx, slot)).strip().lower() == "bypass":
+                hit = p
+                break
+        _param_cache[key] = hit
+    return hit, name
+
+
+def _ab_toggle(idx=None, slot=None):
+    _require_editable()
+    if idx is None:
+        fp = _hw_focused_plugin()
+        if fp is None:
+            _hint("Awknode A/B: focus a plugin first")
+            return {"did": "no plugin focused"}
+        idx, slot = fp
+    slot = int(slot)
+    p, name = _ab_bypass_param(idx, slot)
+    if p < 0:
+        _hint("Awknode A/B: %s has no Bypass parameter" % name)
+        return {"did": "no Bypass parameter in %s" % name, "plugin": name}
+    now_bypassed = plugins.getParamValue(p, idx, slot) < 0.5   # was on -> bypass it
+    plugins.setParamValue(1.0 if now_bypassed else 0.0, p, idx, slot, 0)
+    key = "%d:%d" % (idx, slot)
+    comp = None
+    off = _ab_offsets().get(key) if slot >= 0 else None   # only mixer effects (idx = track)
+    if off:
+        if now_bypassed:
+            before = mixer.getTrackVolume(idx, 0)
+            cur = mixer.getTrackVolume(idx, 1)
+            if cur != float("-inf"):
+                _seek_db(lambda v: mixer.setTrackVolume(idx, v, 0), lambda: mixer.getTrackVolume(idx, 1), cur + off)
+                _ab["comp"][key] = (before, mixer.getTrackVolume(idx, 0))
+                comp = off
+        else:
+            was = _ab["comp"].pop(key, None)
+            if was is not None:
+                if abs(mixer.getTrackVolume(idx, 0) - was[1]) < 1e-6:
+                    mixer.setTrackVolume(idx, was[0], 0)   # fader untouched meanwhile: exact restore
+                else:
+                    cur = mixer.getTrackVolume(idx, 1)
+                    _seek_db(lambda v: mixer.setTrackVolume(idx, v, 0), lambda: mixer.getTrackVolume(idx, 1), cur - off)
+                comp = -off
+    state = "BYPASSED (B)" if now_bypassed else "ON (A)"
+    extra = " %+.1f dB matched" % comp if comp else ""
+    _hint("Awknode A/B: %s %s%s" % (name, state, extra))
+    return {"did": "ab %s %s%s" % (name, state, extra), "plugin": name, "index": idx, "slot": slot,
+            "bypassed": now_bypassed, "compensated_db": comp, "offset_db": off}
+
+
+def _cmd_ab_toggle(req):
+    if "index" in req:
+        return _ab_toggle(int(req["index"]), int(req.get("slot", -1)))
+    return _ab_toggle()
+
+
+def _cmd_ab_set_offset(req):
+    key = "%d:%d" % (int(req["index"]), int(req.get("slot", -1)))
+    offs = _ab_offsets()
+    if req.get("db") is None:
+        offs.pop(key, None)
+    else:
+        db = float(req["db"])
+        if not -24.0 <= db <= 24.0:
+            raise ValueError("db must be within +-24")
+        offs[key] = round(db, 2)
+    _atomic_write_json(os.path.join(FILE_DIR, AB_FILE), offs)
+    return {"offsets": offs}
+
+
+def _cmd_ab_state(req):
+    out = {"offsets": _ab_offsets(), "compensating": sorted(_ab["comp"])}
+    if "index" in req:
+        idx, slot = int(req["index"]), int(req.get("slot", -1))
+        p, name = _ab_bypass_param(idx, slot)
+        out.update({"plugin": name, "bypass_param": p,
+                    "bypassed": (plugins.getParamValue(p, idx, slot) >= 0.5) if p >= 0 else None})
+    return out
+
+
 _COMMANDS = {
+    "ab.toggle": _cmd_ab_toggle,
+    "ab.set_offset": _cmd_ab_set_offset,
+    "ab.state": _cmd_ab_state,
     "ping": _cmd_ping,
     "info": _cmd_info,
     "mixer.list": _cmd_mixer_list,
@@ -2582,6 +2698,15 @@ def _hw_on_note(event):
         return False
     rec = {"status": "0x%02X" % st, "channel": event.status & 0x0F, "data1": event.data1,
            "data2": event.data2, "control": control["id"], "ts": round(time.time(), 3)}
+    if (control.get("target") or {}).get("kind") == "ab_toggle":
+        if st == 0x90 and event.data2 > 0:
+            try:
+                rec["did"] = _ab_toggle()["did"]
+            except Exception as exc:
+                rec["did"] = "ab error: %s" % exc
+        _hw["seen"].append(rec)
+        del _hw["seen"][:-MAX_SEEN]
+        return True
     if st == 0x90 and event.data2 > 0:
         _pad_down[control["id"]] = time.time()
         _hw_agent_event(control, "press")

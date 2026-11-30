@@ -68,6 +68,12 @@ Every WAV/MP3 you export into the beats folder (`\\Beast-NAS\HDD\X Drive\Shared\
 - Runs as the scheduled task *Awknode Export Watcher* (at logon, as you, no admin). Settings: `Documents\Awknode\Exports\watch.json` (folders, thresholds, platform targets). Files already there when it first runs are left alone; `py awk_watch.py --backfill 3` analyses the newest 3 on purpose, `--once FILE` one file, `--status` shows what it's doing.
 - Agents: `audio.master {path, ref_path?}` and `exports.latest {n?}` via `fl_call`.
 
+## Mix snapshots, A/B and gain staging
+
+- **Snapshots:** `snap.save {name}` stores the mix (mixer volume/pan/mute, channel volumes/mutes/targets, routing, and the parameters of awk studios + FL stock plugins; `plugins:"all"` for everything up to 512 parameters) in `Documents\Awknode\Snapshots\<project>`. `snap.diff {a, b?}` shows what changed, `snap.recall {name, apply:true}` goes back as one undo group (tap the safety pad to undo it), `snap.flip {a, b}` swaps between two mixes. Routing is only recalled with `parts:["routes"]`.
+- **A/B:** the *A/B* control (learn a button with `hw.learn`, or put it on a pad: `hw.map {control:"ab", note:42, channel:9}`) flips the focused plugin's own *Bypass* parameter. Plugins with Auto Gain on (Ember, Kiln, Patina, Vise, Throw FX) are already level-matched; for others run `ab.match {track, plugin}` while the loudest part loops, and the track fader is moved by the measured difference while bypassed (and put back after).
+- **Gain staging:** `mix.gainstage` (while playing) lists each track's pre-fader peak against a target (-10 dBFS tracks, -6 dBFS buses) and proposes trims that raise or lower the source channel and move the fader the other way, so the balance stays put and only the drive into the plugins changes. `apply:true` does the channel-fed ones as one undo group; buses get a suggestion (their Input/Drive) instead.
+
 ## Development
 
 - Edit `fl/AwknodeConsole/device_AwknodeConsole.py`, then run `sh tools/build_keylab.sh` to regenerate the KeyLab copy (never edit `AwknodeConsoleCore.py` by hand).

@@ -237,6 +237,16 @@
       "target": {
         "kind": "selected_volume"
       }
+    },
+    {
+      "id": "ab",
+      "label": "A/B - bypass the focused plugin, level-matched (learn a button, or set a pad note)",
+      "cc": null,
+      "channel": 0,
+      "mode": "button",
+      "target": {
+        "kind": "ab_toggle"
+      }
     }
   ],
   "plugin_maps": {
