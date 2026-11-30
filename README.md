@@ -68,6 +68,12 @@ Every WAV/MP3 you export into the beats folder (`\\Beast-NAS\HDD\X Drive\Shared\
 - Runs as the scheduled task *Awknode Export Watcher* (at logon, as you, no admin). Settings: `Documents\Awknode\Exports\watch.json` (folders, thresholds, platform targets). Files already there when it first runs are left alone; `py awk_watch.py --backfill 3` analyses the newest 3 on purpose, `--once FILE` one file, `--status` shows what it's doing.
 - Agents: `audio.master {path, ref_path?}` and `exports.latest {n?}` via `fl_call`.
 
+## Reference tracks
+
+Drop songs you want your mixes to sound like into the `references` folder next to the beats folder (`\\Beast-NAS\HDD\X Drive\Shared\references`, created by the watcher; change it with `references` in `Exports\watch.json`). Subfolders are genres (`drill`, `boom bap`, ...). The watcher analyses each one once, slowly (one every 20 s when it is idle), and caches the result in `Exports\references.json`.
+
+Every export report then gets a **Versus references** section: the genre (the beat's own subfolder in beats, else the closest-sounding genre), the closest references, a level-matched 1/3-octave difference curve against what the references themselves vary by, suggested EQ moves (where, how much, Q), and loudness, PLR, loudness range and stereo width per band next to theirs. Ask for a specific comparison any time with `ref.compare {ref:"song name"}` or `{genre:"drill"}`; `ref.list` shows the library and `ref.scan` analyses new references right away.
+
 ## Mix snapshots, A/B and gain staging
 
 - **Snapshots:** `snap.save {name}` stores the mix (mixer volume/pan/mute, channel volumes/mutes/targets, routing, and the parameters of awk studios + FL stock plugins; `plugins:"all"` for everything up to 512 parameters) in `Documents\Awknode\Snapshots\<project>`. `snap.diff {a, b?}` shows what changed, `snap.recall {name, apply:true}` goes back as one undo group (tap the safety pad to undo it), `snap.flip {a, b}` swaps between two mixes. Routing is only recalled with `parts:["routes"]`.

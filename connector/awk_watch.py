@@ -39,9 +39,13 @@ DEFAULTS = {
     "notify": True,
     "thresholds": {},           # override awk_master.THRESHOLDS
     "platforms": {},            # override/add awk_master.PLATFORMS
+    "references": r"\\Beast-NAS\HDD\X Drive\Shared\references",   # reference tracks (subfolders = genres)
+    "reference_match": True,    # add a "versus references" section to every report
+    "reference_seconds": 20.0,  # analyse at most one new reference this often (gentle on the NAS)
+    "reference_rescan_minutes": 10.0,
 }
 LOCK_PORT = 47391
-NOT_REPORTS = {"latest.json", "state.json", "watch.json"}
+NOT_REPORTS = {"latest.json", "state.json", "watch.json", "references.json"}
 
 
 def load_config(path=None):
@@ -91,6 +95,7 @@ class Watcher(object):
         self.clock = clock
         self.log = log or Log(os.path.join(self.dir, "watch.log"))
         self.notify = notify if notify is not None else (toast if cfg.get("notify") else (lambda *a: None))
+        self._custom_analyze = analyze is not None
         if analyze is None:
             import awk_master
             awk_master.PLATFORMS.update(cfg.get("platforms") or {})
@@ -101,6 +106,37 @@ class Watcher(object):
         self.seen = None
         self._offline = {}
         self._load_state()
+        self.refs = None
+        self._ref_scan_t = -1e9
+        self._ref_t = -1e9
+        if cfg.get("reference_match") and cfg.get("references"):
+            try:
+                import awk_ref
+                self.refs = awk_ref.Library(cfg["references"], os.path.join(self.dir, awk_ref.CACHE_NAME),
+                                            analyze=analyze if self._custom_analyze else None, log=self.log)
+            except ImportError:
+                self.refs = None
+
+    _custom_analyze = False
+
+    def ref_tick(self):
+        """When nothing is pending: rescan the references now and then, analyse one new one."""
+        if self.refs is None or self.pending:
+            return None
+        now = self.clock()
+        if now - self._ref_scan_t >= self.cfg.get("reference_rescan_minutes", 10.0) * 60:
+            self._ref_scan_t = now
+            if self.refs.scan() is None:
+                try:
+                    os.makedirs(self.refs.root)   # first run: make the folder to drop references into
+                    self.log("created references folder %s" % self.refs.root)
+                    self.refs.scan()
+                except OSError:
+                    return None
+        if now - self._ref_t < self.cfg.get("reference_seconds", 20.0):
+            return None
+        self._ref_t = now
+        return self.refs.analyze_next()
 
     # ---- state
     def _load_state(self):
@@ -211,6 +247,16 @@ class Watcher(object):
                 rep.setdefault("encode", {})[os.path.splitext(f)[1].lower().lstrip(".")] = enc
                 rep["files"]["lossy"] = f
             rep.pop("error", None)
+            if self.refs is not None and master_rep:
+                try:
+                    import awk_ref
+                    if self.refs.files is None:
+                        self.refs.scan()
+                    r = awk_ref.auto_compare(master_rep, self.refs, rep["files"]["master"], self.cfg["watch"])
+                    if r:
+                        rep["reference"] = r
+                except Exception as exc:   # matching is extra: never lose the report over it
+                    self.log("reference match failed %s: %s" % (exc.__class__.__name__, exc))
         except Exception as exc:  # a broken file must not stop the watcher
             self.log("FAILED %s: %s: %s" % (name, exc.__class__.__name__, exc))
             rep = {"song": name, "files": {"master": files[0]}, "error": "%s: %s" % (exc.__class__.__name__, exc),
@@ -265,6 +311,7 @@ class Watcher(object):
         while True:
             try:
                 self.step()
+                self.ref_tick()
             except Exception as exc:
                 self.log("loop error %s: %s" % (exc.__class__.__name__, exc))
             time.sleep(self.cfg["poll_seconds"])
@@ -378,6 +425,12 @@ def render_html(rep):
                 _kv("peak rise from encode", enc.get("true_peak_rise_db"), "dB"),
                 _kv("clipped runs", enc.get("lossy_clip_runs")), _kv("loudness change", enc.get("loudness_diff_lu"), "LU")]
         out.append("</div>")
+    if rep.get("reference"):
+        try:
+            import awk_ref
+            out.append(awk_ref.render_section(rep["reference"]))
+        except Exception:
+            pass
     if rep.get("error"):
         out.append("<h2>Error</h2><ul class='w'><li>%s</li></ul>" % e(rep["error"]))
     out.append("</main></body></html>")

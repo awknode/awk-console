@@ -21,7 +21,7 @@ import os
 import struct
 import subprocess
 
-VERSION = "1.0"
+VERSION = "1.1"
 
 # Streaming loudness targets (LUFS). Platforms change these: check their docs before relying
 # on them. "up": whether the platform may raise a quiet master (Spotify only as far as the
@@ -354,6 +354,31 @@ def tonal(np, mono, rate):
             "third_octave_db": third}
 
 
+MATCH_CENTRES = [1000.0 * 2.0 ** (k / 3.0) for k in range(-16, 13)]   # 25 Hz .. 16 kHz
+
+
+def match_profile(np, mid, side, rate, lufs):
+    """For reference matching: 1/3-octave levels relative to integrated loudness (so two
+    songs compare by balance, not volume) and side/mid width per band."""
+    if lufs is None:
+        return {}
+    f, P = spectrum(np, mid, rate, n=16384, frames=160)
+    curve = {}
+    for fc in MATCH_CENTRES:
+        if fc * 2 ** (1 / 6.0) >= rate / 2.0:
+            break
+        s = P[(f >= fc / 2 ** (1 / 6.0)) & (f < fc * 2 ** (1 / 6.0))].sum()
+        if s > 0:
+            curve[str(int(round(fc)))] = round(float(10 * np.log10(s)) - lufs, 2)
+    width = {}
+    if side is not None:
+        _, S = spectrum(np, side, rate, n=16384, frames=160)
+        for name, lo, hi in BANDS:
+            m, sd = P[(f >= lo) & (f < hi)].sum(), S[(f >= lo) & (f < hi)].sum()
+            width[name] = round(float(10 * np.log10(sd / m)), 1) if m > 0 and sd > 0 else None
+    return {"curve_db": curve, "width_db": width}
+
+
 def analyze_samples(x, rate, fmt="", thresholds=None):
     np = _np()
     th = dict(THRESHOLDS, **(thresholds or {}))
@@ -399,6 +424,7 @@ def analyze_samples(x, rate, fmt="", thresholds=None):
             "mono_loss_lu": round(li - mi, 1) if li is not None and mi is not None else None,
         }
     rep["tonal"] = tonal(np, mono, rate)
+    rep["match"] = match_profile(np, mono, (L - R) / 2.0 if stereo else None, rate, li)
     rep["streaming"] = streaming(li, rep["true_peak_dbtp"])
     rep["warnings"] = warnings(rep, th)
     return rep

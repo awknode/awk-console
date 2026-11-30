@@ -21,7 +21,7 @@ import sys
 import time
 import uuid
 
-VERSION = "0.3.1"
+VERSION = "0.3.2"
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from awk_paths import HARDWARE_DIR  # noqa: E402  (installer-written paths, OneDrive-safe)
 # Every Awknode controller script has its own io folder (FL only allows file IO inside
@@ -327,11 +327,13 @@ except ImportError:
 try:  # export/master analysis (numpy) + the export watcher's reports
     import awk_master
     import awk_watch
+    import awk_ref
+    MACROS.update(awk_ref.MACROS)
     MACROS.update(awk_master.MACROS)
     MACROS.update(awk_watch.MACROS)
     _MasterError = awk_master.MasterError
 except ImportError:
-    awk_master = awk_watch = None
+    awk_master = awk_watch = awk_ref = None
     _MasterError = ConsoleError
 
 MACRO_HELP = {
@@ -353,6 +355,10 @@ MACRO_HELP = {
     "audio.master": "path, ref_path? -> BS.1770 LUFS (I/S/M, LRA), true peak, PLR, clipping, DC, "
                     "stereo/mono checks, tonal balance + tilt, streaming preview, warnings (+ vs reference)",
     "exports.latest": "n?:5 -> newest export-watcher reports (beats folder): headline, warnings, numbers",
+    "ref.list": "genre? -> the reference library (NAS 'references' folder; subfolders = genres)",
+    "ref.compare": "path?:latest export, ref?:name, genre?, n?:3 -> tonal/dynamics/width vs references, "
+                   "EQ moves; writes a page in Exports\\refs",
+    "ref.scan": "max?:5 -> analyse new reference tracks now",
     "snap.save": "name, plugins?:awk|all|none, note?, overwrite? -> save the mix (mixer, channels, routes, plugin params)",
     "snap.list": "-> this project's snapshots + the last recalled",
     "snap.diff": "a, b?:current -> what changed between two snapshots",

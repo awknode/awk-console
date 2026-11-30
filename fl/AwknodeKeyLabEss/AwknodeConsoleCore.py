@@ -976,7 +976,7 @@ def _pump_pending():
 # Only CCs that a profile maps are consumed (event.handled = True). Notes,
 # pitch bend, aftertouch and unmapped CCs always pass through to FL.
 
-BUILD = "awknode-console-0.3.1"  # keep in step with connector VERSION (tests check)
+BUILD = "awknode-console-0.3.2"  # keep in step with connector VERSION (tests check)
 _PASS = object()  # _hw_perform result: leave this message to FL / the host script
 PROFILES_DIR = os.path.join(FILE_DIR, "profiles")
 ACTIVE_NAME = "active_profile.txt"
