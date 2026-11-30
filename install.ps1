@@ -54,5 +54,8 @@ if ($ArturiaDir -and (Test-Path (Join-Path $ArturiaDir 'device_KeyLabEss.py'))) 
 $con = Join-Path $userDocs 'Awknode\Console'
 New-Item -ItemType Directory -Force $con | Out-Null
 Copy-Item (Join-Path $here 'connector\*.py') $con -Force
+# tell the connector where things really are (custom -FLHardware, OneDrive-redirected Documents)
+$paths = @{ documents = $userDocs; fl_hardware = $FLHardware } | ConvertTo-Json
+[IO.File]::WriteAllText((Join-Path $con 'awk_paths.json'), $paths)  # UTF-8, no BOM
 Write-Host "connector installed in $con"
 Write-Host "`nDONE. Next: open FL Studio > Options > MIDI settings (see README.md, 'Set up FL Studio')."

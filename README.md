@@ -50,7 +50,7 @@ The connector is `Documents\Awknode\Console\awk_console.py` (standard-library Py
     "args": ["C:\\Users\\YOU\\Documents\\Awknode\\Console\\awk_console.py", "mcp"]}}}
   ```
   Tools: `fl_status`, `fl_help`, `fl_call`, `hw_learn`, `hw_map`, `hw_events`, plus `fl_mix_review` and the studio macros.
-- If your Documents folder is redirected (OneDrive), set `AWK_CONSOLE_IO` to the script's `io` folder.
+- The installer records where it put things in `Documents\Awknode\Console\awk_paths.json`, so OneDrive-redirected Documents and `-FLHardware` just work. To point the connector at a different `io` folder anyway, set `AWK_CONSOLE_IO`.
 
 ## Troubleshooting
 - **Script not in FL's list:** restart FL Studio, then check the folders landed in `...\Settings\Hardware`.

@@ -22,8 +22,8 @@ import time
 import uuid
 
 VERSION = "0.2.0"
-HARDWARE_DIR = os.path.join(os.path.expanduser("~"), "Documents", "Image-Line", "FL Studio",
-                            "Settings", "Hardware")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from awk_paths import HARDWARE_DIR  # noqa: E402  (installer-written paths, OneDrive-safe)
 # Every Awknode controller script has its own io folder (FL only allows file IO inside
 # the script's own folder). The live one is whichever started its link most recently.
 CONTROLLERS = ("AwknodeKeyLabEss", "AwknodeConsole")
@@ -59,6 +59,24 @@ class ConsoleError(Exception):
 
 # ---------------------------------------------------------------- transport
 
+def _break_stale(path):
+    """Move a dead holder's lock aside, under a short guard lock so that two
+    waiters can't both break it (the second would move aside the fresh lock
+    the first just took)."""
+    guard = path + ".breaking"
+    try:
+        os.close(os.open(guard, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+    except FileExistsError:
+        if time.time() - os.path.getmtime(guard) > 30:  # breaker died mid-break
+            os.replace(guard, guard + ".stale")
+        return
+    try:
+        if time.time() - os.path.getmtime(path) > 30:  # re-check while guarded
+            os.replace(path, path + ".stale")
+    finally:
+        os.replace(guard, guard + ".done")  # never delete; rename frees the guard
+
+
 def _lock(deadline):
     path = os.path.join(IO_DIR, LOCK)
     while True:
@@ -70,8 +88,7 @@ def _lock(deadline):
         except FileExistsError:
             try:
                 if time.time() - os.path.getmtime(path) > 30:  # holder died
-                    os.replace(path, path + ".stale")
-                    continue
+                    _break_stale(path)  # then retry after the usual short sleep
             except OSError:
                 pass
             if time.time() > deadline:

@@ -22,10 +22,9 @@ import struct
 import subprocess
 
 AUDIO_SR = 22050
-HOME = os.path.expanduser("~")
-MIDI_DIR = os.path.join(HOME, "Documents", "Awknode", "MIDI")
-PR_SCRIPTS = os.path.join(HOME, "Documents", "Image-Line", "FL Studio", "Settings",
-                          "Piano roll scripts")
+from awk_paths import DOCUMENTS, FL_SETTINGS  # installer-written paths, OneDrive-safe
+MIDI_DIR = os.path.join(DOCUMENTS, "Awknode", "MIDI")
+PR_SCRIPTS = os.path.join(FL_SETTINGS, "Piano roll scripts")
 NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
 KS_MAJOR = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88]
 KS_MINOR = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17]
