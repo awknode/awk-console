@@ -47,8 +47,8 @@ def bind(call_fn, error_cls):
 SNAP_DIR = os.path.join(DOCUMENTS, "Awknode", "Snapshots")
 AWK_PLUGINS = ("alleyverb", "chopshop", "dbcomp", "dbvox", "ember", "hoist", "kicknull", "kiln", "patina",
                "salve", "throwback", "throw fx", "vise", "wavetag")
-MAX_PARAMS = 512        # "all" mode: skip plugins with more (Kontakt & co.)
-PARAM_BATCH = 4         # FL replies are capped (~60 KB): a few plugins' parameters per round trip
+MAX_PARAMS = 400        # skip plugins with more named parameters (Kontakt & co.); keeps a reply < 60 KB
+REPORT_DIR = os.path.join(DOCUMENTS, "Awknode", "Reports")
 DEFAULT_INSERT = re.compile(r"^insert \d+$", re.I)
 
 
@@ -114,21 +114,20 @@ def capture(mode="awk"):
             routes[str(t)] = sorted(d["index"] for d in r["result"]["sends_to"])
     want = [(i, p) for i in used for p in plug.get(i, []) if _want_plugin(p["name"], mode)]
     snaps, skipped = [], []
-    for k in range(0, len(want), PARAM_BATCH):
-        part = want[k:k + PARAM_BATCH]
-        res = call("batch", {"cmds": [{"cmd": "plugins.params", "index": i, "slot": p["slot"], "limit": MAX_PARAMS}
-                                      for i, p in part]})
-        for (i, p), r in zip(part, res):
-            if not r.get("ok"):
-                skipped.append({"track": i, "slot": p["slot"], "name": p["name"], "why": r.get("error")})
-                continue
-            if r["result"]["count"] > MAX_PARAMS:
-                skipped.append({"track": i, "slot": p["slot"], "name": p["name"],
-                                "why": "%d parameters (over %d)" % (r["result"]["count"], MAX_PARAMS)})
-                continue
-            snaps.append({"track": i, "slot": p["slot"], "name": p["name"],
-                          "params": [{"param": q["param"], "name": q["name"], "value": q["value"],
-                                      "value_str": q.get("value_str")} for q in r["result"]["params"]]})
+    for i, p in want:   # one plugin per round trip: FL replies are capped at ~60 KB
+        try:
+            r = call("plugins.params", {"index": i, "slot": p["slot"], "named": True, "limit": MAX_PARAMS})
+        except MixError as exc:
+            skipped.append({"track": i, "slot": p["slot"], "name": p["name"], "why": str(exc)})
+            continue
+        named = r.get("named_count", r["count"])
+        if named > MAX_PARAMS:
+            skipped.append({"track": i, "slot": p["slot"], "name": p["name"],
+                            "why": "%d parameters (over %d)" % (named, MAX_PARAMS)})
+            continue
+        snaps.append({"track": i, "slot": p["slot"], "name": p["name"],
+                      "params": [{"param": q["param"], "name": q["name"], "value": q["value"],
+                                  "value_str": q.get("value_str")} for q in r["params"] if str(q["name"]).strip()]})
     keep = set(used)
     return {
         "mixer": [{k: t.get(k) for k in ("index", "name", "vol_norm", "vol_db", "pan", "muted")}
@@ -472,10 +471,19 @@ def gainstage(a):
                               "fader %+.1f dB" % (trim, first, -trim))
             row["note"] = "plugins are hit %s than the target" % ("harder" if trim < 0 else "softer")
         rows.append(row)
-    out = {"ms": ms, "targets": {"track_peak_db": track_t, "bus_peak_db": bus_t, "tolerance_db": tol},
+    try:
+        project = _project()
+    except Exception:
+        project = ""
+    out = {"project": project, "ms": ms, "targets": {"track_peak_db": track_t, "bus_peak_db": bus_t, "tolerance_db": tol},
            "tracks": rows, "proposals": sum(1 for r in rows if "trim_db" in r),
            "auto_applicable": len(cmds) // 2,
            "note": "peaks from FL's meter while playing; pre-fader = peak - fader. Starting points, not rules."}
+    if a.get("report", True):
+        try:
+            out["report"] = gainstage_report(out)
+        except OSError as exc:
+            out["report_error"] = str(exc)
     if a.get("apply") and cmds:
         call("undo.point", {"name": "gain staging"})
         res = _batch(cmds, 32)
@@ -485,6 +493,72 @@ def gainstage(a):
     else:
         out["dry_run"] = True
     return out
+
+
+def _verdict(r):
+    if "trim_db" in r:
+        return ("hot", "too hot") if r["trim_db"] < 0 else ("cold", "too quiet")
+    n = r.get("note") or ""
+    if n == "in range":
+        return "ok", "good"
+    if r.get("role") == "master" and "room" in n:
+        return "hot", "close to 0"
+    return "info", ""
+
+
+def gainstage_report(out):
+    """HTML page in Documents/Awknode/Reports + a notification that opens it."""
+    import html
+    try:
+        import awk_watch
+        css, toast = awk_watch.CSS, awk_watch.toast
+    except ImportError:
+        css, toast = "", None
+    e = html.escape
+    f = lambda v: "&ndash;" if not isinstance(v, (int, float)) else "%.1f" % v  # noqa: E731
+    proj = out.get("project") or ""
+    stamp = time.strftime("%Y-%m-%d %H%M%S")
+    rows = []
+    order = {"hot": 0, "cold": 1, "ok": 2, "info": 3}
+    for r in sorted(out["tracks"], key=lambda r: (r.get("role") == "master", order[_verdict(r)[0]], r["index"])):
+        cls, word = _verdict(r)
+        rows.append("<tr class='%s'><td>%d</td><td><b>%s</b><div class='sub'>%s</div></td><td>%s</td><td>%s</td>"
+                    "<td>%s</td><td><b>%s</b></td><td>%s</td><td><span class='tag'>%s</span> %s</td></tr>" % (
+                        cls, r["index"], e(r["name"]), e(", ".join(r.get("plugins") or []) or "no plugins"),
+                        e(r.get("role", "")), f(r.get("peak_db")), f(r.get("fader_db")), f(r.get("pre_fader_peak_db")),
+                        f(r.get("target_db")), e(word), e(r.get("how") or r.get("note") or "")))
+    hot = sum(1 for r in out["tracks"] if _verdict(r)[0] == "hot" and r.get("role") != "master")
+    cold = sum(1 for r in out["tracks"] if _verdict(r)[0] == "cold")
+    extra = (".tag{font-size:12px;padding:1px 7px;border-radius:9px;background:var(--line)}"
+             "tr.hot .tag{background:#b91c1c;color:#fff}tr.cold .tag{background:#1d4ed8;color:#fff}"
+             "tr.ok .tag{background:var(--ok);color:#fff}tr.info .tag{display:none}")
+    t = out["targets"]
+    page = ("<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
+            "<title>Gain staging</title><style>%s%s</style></head><body><main><h1>Gain staging%s</h1>"
+            "<div class='sub'>%s &middot; sampled %.1f s while playing &middot; targets: tracks %.0f dBFS, buses %.0f dBFS "
+            "peak going into the plugins (&plusmn;%.0f dB)</div>"
+            "<h2>Summary</h2><div class='grid'><div class='k'><b>%d</b><span>too hot</span></div>"
+            "<div class='k'><b>%d</b><span>too quiet</span></div><div class='k'><b>%d</b><span>fixable automatically</span></div></div>"
+            "<h2>Tracks</h2><div style='overflow-x:auto'><table><tr><th>#</th><th>track</th><th>role</th><th>peak</th><th>fader</th>"
+            "<th>into plugins</th><th>target</th><th>verdict</th></tr>%s</table></div>"
+            "<h2>What to do</h2><ul class='w'><li class='okmsg'>&ldquo;into plugins&rdquo; = the meter peak minus the fader: how hard "
+            "the first plugin on the track is hit. Saturators and compressors (Ember, Kiln, Vise, dBcomp) react to that level.</li>"
+            "<li class='okmsg'>Ask the agent to <b>apply gain staging</b> to fix the channel-fed tracks in one undo step "
+            "(channel one way, fader the other, so the balance doesn't move). Buses: turn the first plugin's Input/Drive by "
+            "the amount shown.</li><li class='okmsg'>These are starting points. If a track sounds right hot, leave it.</li></ul>"
+            "</main></body></html>") % (
+        css, extra, (" &middot; " + e(proj)) if proj else "", e(stamp), out["ms"] / 1000.0, t["track_peak_db"],
+        t["bus_peak_db"], t["tolerance_db"], hot, cold, out["auto_applicable"], "".join(rows))
+    os.makedirs(REPORT_DIR, exist_ok=True)
+    path = os.path.join(REPORT_DIR, "gainstage %s.html" % stamp)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(page)
+    with open(os.path.join(REPORT_DIR, "gainstage latest.html"), "w", encoding="utf-8") as fh:
+        fh.write(page)
+    if toast:
+        toast("%d hot, %d quiet" % (hot, cold), "Click for the track list" + ((" - " + proj) if proj else ""),
+              link=path, prefix="Gain staging: ")
+    return path
 
 
 MACROS = {

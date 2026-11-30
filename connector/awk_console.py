@@ -21,7 +21,7 @@ import sys
 import time
 import uuid
 
-VERSION = "0.3.0"
+VERSION = "0.3.1"
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from awk_paths import HARDWARE_DIR  # noqa: E402  (installer-written paths, OneDrive-safe)
 # Every Awknode controller script has its own io folder (FL only allows file IO inside
@@ -362,7 +362,8 @@ MACRO_HELP = {
     "ab.match": "track, slot|plugin, ms?:3000 -> while playing: measure on vs bypassed, store the offset",
     "ab.clear": "track, slot|plugin -> forget the stored A/B offset",
     "mix.gainstage": "ms?:4000, track_peak_db?:-10, bus_peak_db?:-6, apply?:false -> while playing: "
-                     "pre-fader peaks per track, balance-neutral trims (channel up/down, fader the other way)",
+                     "pre-fader peaks per track, balance-neutral trims (channel up/down, fader the other way); "
+                     "opens a report page (Documents\\Awknode\\Reports) with a notification",
 }
 
 

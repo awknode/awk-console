@@ -65,7 +65,7 @@ class FakeFL(object):
         if cmd == "plugins.params":
             pr = self._p(a)["params"]
             lim = a.get("limit", len(pr))
-            return {"count": len(pr), "params": [{"param": i, "name": n, "value": v, "value_str": "%.2f" % v}
+            return {"count": 4240, "named_count": len(pr), "params": [{"param": i, "name": n, "value": v, "value_str": "%.2f" % v}
                                                  for i, (n, v) in enumerate(pr[:lim])]}
         if cmd == "plugins.set_param":
             self._p(a)["params"][a["param"]][1] = a["value"]
@@ -131,9 +131,12 @@ class MixBase(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         self._dir = awk_mix.SNAP_DIR
         awk_mix.SNAP_DIR = self.tmp
+        self._rep = awk_mix.REPORT_DIR
+        awk_mix.REPORT_DIR = os.path.join(self.tmp, "reports")
 
     def tearDown(self):
         awk_mix.SNAP_DIR = self._dir
+        awk_mix.REPORT_DIR = self._rep
         shutil.rmtree(self.tmp)
 
 
@@ -219,6 +222,10 @@ class GainStageTests(MixBase):
         self.assertAlmostEqual(rows[1]["trim_db"], -8.0)                           # Kick (Kontakt): -2 -> -10
         self.assertIn("channel 'Kick'", rows[1]["how"])
         self.assertTrue(r["dry_run"])
+        page = open(r["report"], encoding="utf-8").read()
+        self.assertIn("Drums", page)
+        self.assertIn("too hot", page)
+        self.assertTrue(os.path.exists(os.path.join(awk_mix.REPORT_DIR, "gainstage latest.html")))
 
     def test_apply_moves_channel_and_fader_opposite(self):
         self.fl.plugins[1] = [{"name": "Kiln", "params": [["Drive", 0.5], ["Bypass", 0.0]]}]
@@ -267,14 +274,82 @@ class FlAbToggleTests(Base):
         r = self.run_cmd("ab.toggle", index=3, slot=1)
         self.assertIn("no Bypass", r["did"])
 
-    def test_pad_can_target_ab(self):
-        self.run_cmd("hw.map", control="ab", note=42, channel=9)
+    def test_pad_8_is_ab(self):
         self.fl.params[(3, 1, 5)] = 0.0
         from test_console import Ev
-        self.dev.OnMidiMsg(Ev(0x90, 42, 100, 9))
+        self.dev.OnMidiMsg(Ev(0x90, 43, 100, 9))
         self.assertEqual(self.fl.params[(3, 1, 5)], 1.0)
-        self.dev.OnMidiMsg(Ev(0x80, 42, 0, 9))
+        self.dev.OnMidiMsg(Ev(0x80, 43, 0, 9))
         self.assertEqual(self.fl.params[(3, 1, 5)], 1.0)                           # release does nothing
+
+
+
+class FlMixAbTests(Base):
+    """Pad 7: flip between two whole mixes, like the A B buttons in the plugins."""
+
+    def setUp(self):
+        super(FlMixAbTests, self).setUp()
+        fl, dev = self.fl, self.dev
+        fl.muted = {}
+        fl.chmuted = {}
+        fl.plugin_name = "Ember"
+        dev.mixer.isTrackMuted = lambda i: fl.muted.get(i, 0)
+        dev.mixer.muteTrack = lambda i, v=-1: fl.muted.__setitem__(i, int(v))
+        dev.channels.isChannelMuted = lambda i, g=False: fl.chmuted.get(i, 0)
+        dev.channels.muteChannel = lambda i, v=-1, g=False: fl.chmuted.__setitem__(i, int(v))
+        dev.plugins.isValid = lambda i, s=-1: (i, s) == (3, 1)
+        dev.plugins.getParamCount = lambda i, s=-1: 4240
+        dev.plugins.getParamName = lambda p, i, s=-1: "P%d" % p if p < 8 else ""   # FL pads VSTs with blanks
+        dev.general.getProjectTitle = lambda: "big song"
+
+    def pad7(self, hold=False):
+        from test_console import Ev
+        self.dev.OnMidiMsg(Ev(0x90, 42, 100, 9))
+        if hold:
+            self.dev._pad_down["mix"] -= 2.0
+        self.dev.OnMidiMsg(Ev(0x80, 42, 0, 9))
+
+    def test_flip_between_two_mixes(self):
+        self.fl.vol[2] = 0.8
+        self.fl.params[(3, 1, 2)] = 0.3
+        self.pad7()                                   # A saved, now on B (a copy)
+        self.assertEqual(self.dev._cmd_mix_ab_state({})["on"], "B")
+        self.fl.vol[2] = 0.5                          # change B
+        self.fl.params[(3, 1, 2)] = 0.9
+        self.fl.muted[4] = 1
+        self.pad7()                                   # back to A
+        self.assertEqual((self.fl.vol[2], self.fl.params[(3, 1, 2)], self.fl.muted[4]), (0.8, 0.3, 0))
+        self.pad7()                                   # B again, as left
+        self.assertEqual((self.fl.vol[2], self.fl.params[(3, 1, 2)], self.fl.muted[4]), (0.5, 0.9, 1))
+        saved = json.load(open(os.path.join(self.io, "mix_ab", "big song.json")))
+        self.assertEqual(saved["on"], 1)
+        self.assertEqual(len(saved["slots"][0]["fx"]["3:1"]["v"]), 8)   # FL's padded 4240 -> 8 named
+
+    def test_safety_pad_puts_a_flip_back(self):
+        self.pad7()
+        self.fl.vol[2] = 0.5
+        self.pad7()                                   # A: vol 0.8
+        self.assertEqual(self.fl.vol[2], 0.8)
+        self.dev.OnMidiMsg(__import__("test_console").Ev(0x90, 41, 100, 9))
+        self.dev.OnMidiMsg(__import__("test_console").Ev(0x80, 41, 0, 9))
+        self.assertEqual(self.fl.vol[2], 0.5)
+
+    def test_hold_copies_this_mix_to_the_other_side(self):
+        self.pad7()                                   # on B
+        self.fl.vol[2] = 0.4
+        self.pad7(hold=True)                          # copy B -> A, stay on B
+        self.assertEqual(self.dev._cmd_mix_ab_state({})["on"], "B")
+        self.pad7()                                   # A is now the same mix
+        self.assertEqual(self.fl.vol[2], 0.4)
+
+    def test_moved_plugin_is_left_alone(self):
+        self.fl.params[(3, 1, 2)] = 0.3
+        self.pad7()
+        self.fl.params[(3, 1, 2)] = 0.9
+        self.fl.plugin_name = "Kiln"                  # a different plugin in that slot now
+        self.dev._named_cache.clear()
+        self.pad7()
+        self.assertEqual(self.fl.params[(3, 1, 2)], 0.9)
 
 
 if __name__ == "__main__":

@@ -403,14 +403,14 @@ def render_index(reports):
 
 # ---------------------------------------------------------------- notification
 
-def toast(title, text, link=None):
+def toast(title, text, link=None, prefix="Export: "):
     """Windows toast via PowerShell (no extra installs). Click opens the report."""
     if os.name != "nt":
         return
     x = lambda s: (s or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")  # noqa
     launch = (' activationType="protocol" launch="%s"' % x("file:///" + link.replace("\\", "/"))) if link else ""
     xml = ('<toast%s><visual><binding template="ToastGeneric"><text>%s</text><text>%s</text></binding></visual></toast>'
-           % (launch, x("Export: " + title), x(text)))
+           % (launch, x(prefix + title), x(text)))
     ps = ("[Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime]>$null;"
           "[Windows.Data.Xml.Dom.XmlDocument,Windows.Data.Xml.Dom.XmlDocument,ContentType=WindowsRuntime]>$null;"
           "$d=New-Object Windows.Data.Xml.Dom.XmlDocument;$d.LoadXml($env:AWK_TOAST);"
