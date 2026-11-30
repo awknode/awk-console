@@ -57,4 +57,11 @@ The connector is `Documents\Awknode\Console\awk_console.py` (standard-library Py
 - **Knobs do nothing:** make sure the main port uses *Awknode Console*, then click a plugin window so it's "focused".
 - **After editing a script:** use FL's *Reload script* in MIDI settings.
 
+## Development
+
+- Edit `fl/AwknodeConsole/device_AwknodeConsole.py`, then run `sh tools/build_keylab.sh` to regenerate the KeyLab copy (never edit `AwknodeConsoleCore.py` by hand).
+- Tests (stdlib `unittest`, fake FL API): `python tests/test_console.py`, `test_studio.py`, `test_fixes.py`. The audio tests need numpy and are skipped without it.
+- `tests/test_keylab.py` needs Arturia's KeyLab Essential V2 modules, which are not shipped here: set `AWK_ARTURIA_DIR` to a folder that has them.
+- `tests/test_fixes.py` also checks that the FL script's `BUILD` matches the connector `VERSION` and that the KeyLab copy is current.
+
 See NOTICE.txt for credits.

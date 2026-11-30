@@ -21,7 +21,7 @@ import sys
 import time
 import uuid
 
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from awk_paths import HARDWARE_DIR  # noqa: E402  (installer-written paths, OneDrive-safe)
 # Every Awknode controller script has its own io folder (FL only allows file IO inside
@@ -235,7 +235,7 @@ EQ_CUT_ORDER = "Gentle 4"  # Stacks' default high-pass slope (24 dB/oct); overri
 
 def _hz(text):
     t = str(text).strip().lower().replace(" ", "")
-    mult = 1000.0 if "khz" in t else 1.0
+    mult = 1000.0 if t.endswith("khz") or t.endswith("k") else 1.0  # "1.5 kHz", "1k"
     num = "".join(c for c in t if c in "0123456789.-")
     return float(num) * mult
 
@@ -383,6 +383,8 @@ def _reply(out, mid, result=None, error=None):
 
 def handle(msg):
     """One JSON-RPC message -> (result, error) or None for notifications."""
+    if not isinstance(msg, dict):
+        return None, {"code": -32600, "message": "invalid request: expected a JSON object"}
     method = msg.get("method")
     if "id" not in msg:
         return None
@@ -403,6 +405,9 @@ def handle(msg):
             return {"content": [{"type": "text", "text": json.dumps(res, indent=1)}], "isError": False}, None
         except (ConsoleError, _AudioError, KeyError, ValueError, TypeError, OSError) as exc:
             return {"content": [{"type": "text", "text": "error: %s" % exc}], "isError": True}, None
+        except Exception as exc:  # any other bug: report it to the agent, keep the server alive
+            return {"content": [{"type": "text", "text": "error: internal %s: %s" % (type(exc).__name__, exc)}],
+                    "isError": True}, None
     return None, {"code": -32601, "message": "method not found: %s" % method}
 
 
@@ -418,9 +423,12 @@ def serve(inp=None, out=None):
         except ValueError:
             _reply(out, None, error={"code": -32700, "message": "parse error"})
             continue
-        r = handle(msg)
+        try:
+            r = handle(msg)
+        except Exception as exc:  # never let one bad message stop the server
+            r = None, {"code": -32603, "message": "internal error: %s: %s" % (type(exc).__name__, exc)}
         if r is not None:
-            _reply(out, msg.get("id"), *r)
+            _reply(out, msg.get("id") if isinstance(msg, dict) else None, *r)
 
 
 def main(argv):
@@ -429,10 +437,14 @@ def main(argv):
         return 0
     if len(argv) >= 3 and argv[1] == "call":
         raw = argv[3] if len(argv) > 3 else "{}"
-        if raw.startswith("@"):  # @file.json: long args without shell quoting pain
-            with open(raw[1:], encoding="utf-8") as f:
-                raw = f.read()
-        args = json.loads(raw)
+        try:
+            if raw.startswith("@"):  # @file.json: long args without shell quoting pain
+                with open(raw[1:], encoding="utf-8") as f:
+                    raw = f.read()
+            args = json.loads(raw)
+        except (OSError, ValueError) as exc:
+            print("error: bad args: %s" % exc, file=sys.stderr)
+            return 2
         try:
             fn = MACROS.get(argv[2])
             print(json.dumps(fn(args) if fn else call(argv[2], args), indent=1))

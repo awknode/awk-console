@@ -17,7 +17,11 @@ function Install-Folder($name) {
   # point the scripts at THIS user's Documents folder
   Get-ChildItem $dest -Filter *.py | ForEach-Object {
     $t = [IO.File]::ReadAllText($_.FullName)
-    $t = $t.Replace('C:\Users\quick\Documents', $userDocs)
+    # any C:\Users\<name>\Documents the scripts were built with -> this user's folder
+    $pat = 'C:\\Users\\[^\\"]+\\Documents'
+    $hits = [regex]::Matches($t, $pat).Count
+    $t = [regex]::Replace($t, $pat, { param($m) $userDocs })
+    if ($t -match 'FILE_DIR = r"' -and $hits -eq 0) { throw "$($_.Name): no Documents path found to point at $userDocs" }
     [IO.File]::WriteAllText($_.FullName, $t)
   }
   Write-Host "installed $dest"

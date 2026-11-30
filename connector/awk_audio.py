@@ -152,8 +152,12 @@ def key(np, y, sr):
     for i in range(12):
         for mode, prof in (("major", KS_MAJOR), ("minor", KS_MINOR)):
             r = float(np.corrcoef(np.roll(prof, i), chroma)[0, 1])
+            if r != r:  # NaN: flat/silent chroma, no key to find
+                continue
             if best is None or r > best[0]:
                 best = (r, NOTE_NAMES[i], mode)
+    if best is None:
+        return {"key": None, "confidence": None, "estimated": True}
     return {"key": "%s %s" % (best[1], best[2]), "confidence": round(best[0], 2), "estimated": True}
 
 

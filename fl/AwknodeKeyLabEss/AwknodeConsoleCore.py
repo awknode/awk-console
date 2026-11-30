@@ -337,20 +337,20 @@ def _cmd_channels_set_volume(req):
 
 def _cmd_channels_mute(req):
     _require_editable()
-    i = int(req["channel"])
+    i = _channel_index(req)
     channels.muteChannel(i, int(req.get("value", -1)), True)
     return {"index": i, "muted": bool(channels.isChannelMuted(i, True))}
 
 
 def _cmd_channels_solo(req):
     _require_editable()
-    i = int(req["channel"])
+    i = _channel_index(req)
     channels.soloChannel(i, int(req.get("value", -1)), True)
     return {"index": i, "solo": bool(channels.isChannelSolo(i, True))}
 
 
 def _cmd_channels_open_editor(req):
-    i = int(req["channel"])
+    i = _channel_index(req)
     show = int(req.get("show", 1))
     channels.showEditor(i, show, True)
     return {"index": i, "show": show}
@@ -966,7 +966,7 @@ def _pump_pending():
 # Only CCs that a profile maps are consumed (event.handled = True). Notes,
 # pitch bend, aftertouch and unmapped CCs always pass through to FL.
 
-BUILD = "awknode-console-0.1.19"
+BUILD = "awknode-console-0.2.1"  # keep in step with connector VERSION (tests check)
 _PASS = object()  # _hw_perform result: leave this message to FL / the host script
 PROFILES_DIR = os.path.join(FILE_DIR, "profiles")
 ACTIVE_NAME = "active_profile.txt"
@@ -1701,7 +1701,7 @@ def _journal_snapshot(req):
         i = _channel_index(req)
         return ("chvol", i), ("chvol", i, channels.getChannelVolume(i, 0, True))
     if cmd == "channels.mute":
-        i = int(req["channel"])
+        i = _channel_index(req)
         return ("chmute", i), ("chmute", i, int(bool(channels.isChannelMuted(i, True))))
     if cmd == "plugins.set_param":
         idx, slot, p = int(req["index"]), int(req.get("slot", -1)), int(req["param"])
