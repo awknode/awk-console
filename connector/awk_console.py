@@ -318,6 +318,15 @@ try:
 except ImportError:
     awk_audio = None
     _AudioError = ConsoleError
+try:  # export/master analysis (numpy) + the export watcher's reports
+    import awk_master
+    import awk_watch
+    MACROS.update(awk_master.MACROS)
+    MACROS.update(awk_watch.MACROS)
+    _MasterError = awk_master.MasterError
+except ImportError:
+    awk_master = awk_watch = None
+    _MasterError = ConsoleError
 
 MACRO_HELP = {
     "eq.cut": "track, freq Hz, order?, band? -> low/high cut on the track's Parametric EQ 2",
@@ -335,6 +344,9 @@ MACRO_HELP = {
     "audio.melody": "path, bpm?, name? -> melody to .mid (best on a solo stem)",
     "notes.paste": "notes:[{pitch,start,length,velocity}] (beats), name?, bpm?, mode?:replace|add "
                    "-> .mid + piano-roll script 'Awknode Paste'",
+    "audio.master": "path, ref_path? -> BS.1770 LUFS (I/S/M, LRA), true peak, PLR, clipping, DC, "
+                    "stereo/mono checks, tonal balance + tilt, streaming preview, warnings (+ vs reference)",
+    "exports.latest": "n?:5 -> newest export-watcher reports (beats folder): headline, warnings, numbers",
 }
 
 
@@ -403,7 +415,7 @@ def handle(msg):
         try:
             res = _tool(p.get("name"), p.get("arguments") or {})
             return {"content": [{"type": "text", "text": json.dumps(res, indent=1)}], "isError": False}, None
-        except (ConsoleError, _AudioError, KeyError, ValueError, TypeError, OSError) as exc:
+        except (ConsoleError, _AudioError, _MasterError, KeyError, ValueError, TypeError, OSError) as exc:
             return {"content": [{"type": "text", "text": "error: %s" % exc}], "isError": True}, None
         except Exception as exc:  # any other bug: report it to the agent, keep the server alive
             return {"content": [{"type": "text", "text": "error: internal %s: %s" % (type(exc).__name__, exc)}],

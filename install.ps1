@@ -62,4 +62,21 @@ Copy-Item (Join-Path $here 'connector\*.py') $con -Force
 $paths = @{ documents = $userDocs; fl_hardware = $FLHardware } | ConvertTo-Json
 [IO.File]::WriteAllText((Join-Path $con 'awk_paths.json'), $paths)  # UTF-8, no BOM
 Write-Host "connector installed in $con"
+
+# export watcher: every WAV/MP3 exported to the beats folder gets a master report
+# (Documents\Awknode\Exports). Runs as you, at logon, no admin. Needs numpy: py -m pip install numpy
+$task = 'Awknode Export Watcher'
+$pyw = (Get-Command pyw -ErrorAction SilentlyContinue).Source
+if ($pyw) {
+  Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue
+  $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name   # e.g. PC\you ($env:USERDOMAIN can be wrong over ssh)
+  $act = New-ScheduledTaskAction -Execute $pyw -Argument ('-3 "' + (Join-Path $con 'awk_watch.py') + '"') -WorkingDirectory $con
+  $trg = New-ScheduledTaskTrigger -AtLogOn -User $me
+  $pri = New-ScheduledTaskPrincipal -UserId $me -LogonType Interactive -RunLevel Limited
+  $set = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) `
+           -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew
+  Register-ScheduledTask -TaskName $task -Action $act -Trigger $trg -Principal $pri -Settings $set -Force | Out-Null
+  Start-ScheduledTask -TaskName $task
+  Write-Host "export watcher: scheduled task '$task' (starts at logon); settings: Documents\Awknode\Exports\watch.json"
+} else { Write-Warning "Python launcher (pyw) not found: export watcher not set up" }
 Write-Host "`nDONE. Next: open FL Studio > Options > MIDI settings (see README.md, 'Set up FL Studio')."

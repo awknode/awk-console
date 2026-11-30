@@ -57,6 +57,17 @@ The connector is `Documents\Awknode\Console\awk_console.py` (standard-library Py
 - **Knobs do nothing:** make sure the main port uses *Awknode Console*, then click a plugin window so it's "focused".
 - **After editing a script:** use FL's *Reload script* in MIDI settings.
 
+## Export reports (watcher)
+
+Every WAV/MP3 you export into the beats folder (`\\Beast-NAS\HDD\X Drive\Shared\beats` by default) gets a master report in `Documents\Awknode\Exports`, with a Windows pop-up when it's ready (click it to open the report). `index.html` there lists every export.
+
+- Loudness per ITU-R BS.1770-4 / EBU R128 (integrated, short-term and momentary max, LRA), true peak (4x oversampled), PLR, crest, clipping, DC offset, head/tail silence.
+- Stereo: correlation, low-end (<120 Hz) correlation, width, loudness lost in mono.
+- Tonal balance per band and spectral tilt; how much Spotify / Apple Music / YouTube / Tidal / Amazon would turn it down.
+- A WAV and an MP3 of the same song make one report, with what the MP3 encode did to the peaks.
+- Runs as the scheduled task *Awknode Export Watcher* (at logon, as you, no admin). Settings: `Documents\Awknode\Exports\watch.json` (folders, thresholds, platform targets). Files already there when it first runs are left alone; `py awk_watch.py --backfill 3` analyses the newest 3 on purpose, `--once FILE` one file, `--status` shows what it's doing.
+- Agents: `audio.master {path, ref_path?}` and `exports.latest {n?}` via `fl_call`.
+
 ## Development
 
 - Edit `fl/AwknodeConsole/device_AwknodeConsole.py`, then run `sh tools/build_keylab.sh` to regenerate the KeyLab copy (never edit `AwknodeConsoleCore.py` by hand).
