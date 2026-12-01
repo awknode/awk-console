@@ -17,7 +17,11 @@ function Install-Folder($name) {
   # point the scripts at THIS user's Documents folder
   Get-ChildItem $dest -Filter *.py | ForEach-Object {
     $t = [IO.File]::ReadAllText($_.FullName)
-    $t = $t.Replace('C:\Users\quick\Documents', $userDocs)
+    # any C:\Users\<name>\Documents the scripts were built with -> this user's folder
+    $pat = 'C:\\Users\\[^\\"]+\\Documents'
+    $hits = [regex]::Matches($t, $pat).Count
+    $t = [regex]::Replace($t, $pat, { param($m) $userDocs })
+    if ($t -match 'FILE_DIR = r"' -and $hits -eq 0) { throw "$($_.Name): no Documents path found to point at $userDocs" }
     [IO.File]::WriteAllText($_.FullName, $t)
   }
   Write-Host "installed $dest"
@@ -54,5 +58,25 @@ if ($ArturiaDir -and (Test-Path (Join-Path $ArturiaDir 'device_KeyLabEss.py'))) 
 $con = Join-Path $userDocs 'Awknode\Console'
 New-Item -ItemType Directory -Force $con | Out-Null
 Copy-Item (Join-Path $here 'connector\*.py') $con -Force
+# tell the connector where things really are (custom -FLHardware, OneDrive-redirected Documents)
+$paths = @{ documents = $userDocs; fl_hardware = $FLHardware } | ConvertTo-Json
+[IO.File]::WriteAllText((Join-Path $con 'awk_paths.json'), $paths)  # UTF-8, no BOM
 Write-Host "connector installed in $con"
+
+# export watcher: every WAV/MP3 exported to the beats folder gets a master report
+# (Documents\Awknode\Exports). Runs as you, at logon, no admin. Needs numpy: py -m pip install numpy
+$task = 'Awknode Export Watcher'
+$pyw = (Get-Command pyw -ErrorAction SilentlyContinue).Source
+if ($pyw) {
+  Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue
+  $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name   # e.g. PC\you ($env:USERDOMAIN can be wrong over ssh)
+  $act = New-ScheduledTaskAction -Execute $pyw -Argument ('-3 "' + (Join-Path $con 'awk_watch.py') + '"') -WorkingDirectory $con
+  $trg = New-ScheduledTaskTrigger -AtLogOn -User $me
+  $pri = New-ScheduledTaskPrincipal -UserId $me -LogonType Interactive -RunLevel Limited
+  $set = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) `
+           -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew
+  Register-ScheduledTask -TaskName $task -Action $act -Trigger $trg -Principal $pri -Settings $set -Force | Out-Null
+  Start-ScheduledTask -TaskName $task
+  Write-Host "export watcher: scheduled task '$task' (starts at logon); settings: Documents\Awknode\Exports\watch.json"
+} else { Write-Warning "Python launcher (pyw) not found: export watcher not set up" }
 Write-Host "`nDONE. Next: open FL Studio > Options > MIDI settings (see README.md, 'Set up FL Studio')."

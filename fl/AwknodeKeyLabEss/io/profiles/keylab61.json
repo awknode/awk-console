@@ -311,6 +311,26 @@
         "name": "safety",
         "tap": "undo"
       }
+    },
+    {
+      "id": "mix",
+      "label": "Pad 7 - Mix A/B (tap flip between two mixes / hold copy this mix to the other side)",
+      "channel": 9,
+      "target": {
+        "kind": "mix_ab"
+      },
+      "note": 42,
+      "mode": "button"
+    },
+    {
+      "id": "ab",
+      "label": "Pad 8 - A/B the focused plugin: bypass, level-matched",
+      "channel": 9,
+      "target": {
+        "kind": "ab_toggle"
+      },
+      "note": 43,
+      "mode": "button"
     }
   ],
   "plugin_maps": {

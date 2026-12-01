@@ -157,7 +157,14 @@ def _cmd_ping(req):
 
 
 def _cmd_info(req):
-    out = {}
+    out = {"build": BUILD}
+    for key, mod, fn in (("project_title", general, "getProjectTitle"), ("window_title", ui, "getProgTitle")):
+        f = getattr(mod, fn, None)
+        if callable(f):
+            try:
+                out[key] = f()
+            except Exception:
+                out[key] = None
     for key, fn in (("focused_caption", getattr(ui, "getFocusedFormCaption", None)),
                     ("focused_plugin", getattr(ui, "getFocusedPluginName", None))):
         if callable(fn):
@@ -337,20 +344,20 @@ def _cmd_channels_set_volume(req):
 
 def _cmd_channels_mute(req):
     _require_editable()
-    i = int(req["channel"])
+    i = _channel_index(req)
     channels.muteChannel(i, int(req.get("value", -1)), True)
     return {"index": i, "muted": bool(channels.isChannelMuted(i, True))}
 
 
 def _cmd_channels_solo(req):
     _require_editable()
-    i = int(req["channel"])
+    i = _channel_index(req)
     channels.soloChannel(i, int(req.get("value", -1)), True)
     return {"index": i, "solo": bool(channels.isChannelSolo(i, True))}
 
 
 def _cmd_channels_open_editor(req):
-    i = int(req["channel"])
+    i = _channel_index(req)
     show = int(req.get("show", 1))
     channels.showEditor(i, show, True)
     return {"index": i, "show": show}
@@ -373,6 +380,9 @@ def _cmd_plugins_params(req):
     idx = int(req["index"])
     slot = int(req.get("slot", -1))
     count = plugins.getParamCount(idx, slot)
+    named = _named_param_count(idx, slot)
+    if req.get("named"):
+        count = named
     off = int(req.get("offset", 0))
     lim = int(req.get("limit", count))
     params = []
@@ -383,7 +393,7 @@ def _cmd_plugins_params(req):
             "value": plugins.getParamValue(p, idx, slot),
             "value_str": _param_value_string(p, idx, slot),
         })
-    return {"count": count, "params": params}
+    return {"count": count, "named_count": named, "params": params}
 
 
 def _cmd_plugins_get_param(req):
@@ -966,7 +976,7 @@ def _pump_pending():
 # Only CCs that a profile maps are consumed (event.handled = True). Notes,
 # pitch bend, aftertouch and unmapped CCs always pass through to FL.
 
-BUILD = "awknode-console-0.1.19"
+BUILD = "awknode-console-0.3.2"  # keep in step with connector VERSION (tests check)
 _PASS = object()  # _hw_perform result: leave this message to FL / the host script
 PROFILES_DIR = os.path.join(FILE_DIR, "profiles")
 ACTIVE_NAME = "active_profile.txt"
@@ -974,7 +984,7 @@ MAX_EVENTS = 128
 MAX_SEEN = 32
 
 TARGET_KINDS = ("focused_param", "plugin_param", "mixer_volume", "mixer_pan", "channel_volume", "channel_pan",
-                "selected_volume", "selected_pan", "transport", "bank", "agent", "none")
+                "selected_volume", "selected_pan", "transport", "bank", "agent", "ab_toggle", "mix_ab", "none")
 TRANSPORT_ACTIONS = ("play", "stop", "record", "loop", "toggle_play")
 CC_MODES = ("abs", "rel64", "rel2c", "relsm", "button")
 
@@ -1027,8 +1037,8 @@ def _hw_validate(profile):
             if ("note", nch, note) in keys:
                 raise ValueError("%s: channel %d note %d is already used" % (cid, nch, note))
             keys.add(("note", nch, note))
-            if (c.get("target") or {}).get("kind") != "agent":
-                raise ValueError("%s: note (pad) controls can only target kind 'agent'" % cid)
+            if (c.get("target") or {}).get("kind") not in ("agent", "ab_toggle", "mix_ab"):
+                raise ValueError("%s: note (pad) controls can only target kind 'agent', 'ab_toggle' or 'mix_ab'" % cid)
             if (c.get("target") or {}).get("tap") not in (None, "undo"):
                 raise ValueError("%s: agent 'tap' can only be 'undo'" % cid)
         cc = c.get("cc")
@@ -1321,6 +1331,10 @@ def _hw_perform(control, data2):
         if k == "bank":
             _hw["bank"] = max(0, _hw["bank"] + t["step"])
             return "bank %d" % _hw["bank"]
+        if k == "ab_toggle":
+            return _ab_toggle()["did"]
+        if k == "mix_ab":
+            return _mix_flip()["did"]
         if k == "agent":
             ev = {"id": control["id"], "name": t.get("name", control["id"]), "ts": round(time.time(), 3)}
             _hw["events"].append(ev)
@@ -1515,7 +1529,7 @@ def _cmd_hw_map(req):
     if not hit:
         raise ValueError("no control %r; ids: %s" % (cid, [c["id"] for c in new["controls"]]))
     c = hit[0]
-    for f in ("target", "cc", "channel", "mode", "label", "invert", "range", "speed"):
+    for f in ("target", "cc", "note", "channel", "mode", "label", "invert", "range", "speed"):
         if f in req:
             c[f] = req[f]
     _hw_apply_profile(_hw["name"], new)
@@ -1593,7 +1607,327 @@ _HW_HELP = {
     "hw.simulate": "cc, value, channel? -> run a CC through the mapping without hardware",
 }
 
+# ---- parameter count without FL's padding -------------------------------------------
+# FL reports a fixed, large parameter count for VSTs; the tail has empty names.
+_named_cache = {}
+
+
+def _named_param_count(idx, slot):
+    n = plugins.getParamCount(idx, slot)
+    key = (_hw_plugin_name(idx, slot), n)
+    hit = _named_cache.get(key)
+    if hit is None:
+        last, blank = -1, 0
+        for p in range(n):
+            if str(plugins.getParamName(p, idx, slot)).strip():
+                last, blank = p, 0
+            else:
+                blank += 1
+                if blank >= 64:
+                    break
+        hit = last + 1
+        _named_cache[key] = hit
+    return hit
+
+
+# ---- Mix A/B: two whole mixes to flip between (like the A B buttons in the plugins) --
+# Tap: the mix you're on is kept in its slot and the other one comes back (the first
+# tap copies this mix to B). Hold: copy this mix to the other side too. Covers mixer
+# volume/pan/mute, channel volume/mute and the settings of awk + FL stock effects.
+# Only values that differ are written, and the safety pad puts a flip back.
+MIX_DIR = "mix_ab"
+MIX_PLUGINS = ("alleyverb", "chopshop", "dbcomp", "dbvox", "ember", "hoist", "kicknull", "kiln", "patina",
+               "salve", "throwback", "throw fx", "vise", "wavetag", "fruity")
+MIX_MAX_PARAMS = 600
+_mixab = {"project": None, "on": 0, "slots": [None, None]}
+
+
+def _mix_project():
+    for mod, fn in ((general, "getProjectTitle"), (ui, "getProgTitle")):
+        f = getattr(mod, fn, None)
+        if callable(f):
+            try:
+                t = str(f() or "").strip()
+            except Exception:
+                t = ""
+            if t:
+                t = t.split(".flp")[0].split(" - FL Studio")[0]
+                t = "".join(ch if (ch.isalnum() or ch in " ._-()[]") else "_" for ch in t).strip()
+                if t:
+                    return t[:80]
+    return "untitled"
+
+
+def _mix_path(project):
+    return os.path.join(FILE_DIR, MIX_DIR, project + ".json")
+
+
+def _mix_state():
+    proj = _mix_project()
+    if _mixab["project"] != proj:
+        _mixab.update({"project": proj, "on": 0, "slots": [None, None]})
+        try:
+            d = json.loads(_file_read(_mix_path(proj)))
+            _mixab.update({"on": int(d.get("on", 0)) & 1, "slots": list(d.get("slots", [None, None]))[:2]})
+        except Exception:
+            pass
+    return _mixab
+
+
+def _mix_save():
+    d = os.path.join(FILE_DIR, MIX_DIR)
+    try:
+        if not os.path.isdir(d):
+            os.makedirs(d)
+    except Exception:
+        pass
+    _atomic_write_json(_mix_path(_mixab["project"]), {"on": _mixab["on"], "slots": _mixab["slots"],
+                                                      "saved": time.strftime("%Y-%m-%d %H:%M:%S")})
+
+
+def _mix_capture():
+    out = {"mix": {}, "ch": {}, "fx": {}}
+    for i in range(mixer.trackCount()):
+        out["mix"][str(i)] = [mixer.getTrackVolume(i), mixer.getTrackPan(i), int(bool(mixer.isTrackMuted(i)))]
+        for slot in range(10):
+            try:
+                if not plugins.isValid(i, slot):
+                    continue
+                name = _hw_plugin_name(i, slot)
+            except Exception:
+                continue
+            if not str(name).strip().lower().startswith(MIX_PLUGINS):
+                continue
+            n = min(_named_param_count(i, slot), MIX_MAX_PARAMS)
+            out["fx"]["%d:%d" % (i, slot)] = {"name": name,
+                                              "v": [plugins.getParamValue(p, i, slot) for p in range(n)]}
+    for c in range(channels.channelCount(True)):
+        out["ch"][str(c)] = [channels.getChannelVolume(c, 0, True), int(bool(channels.isChannelMuted(c, True)))]
+    return out
+
+
+def _mix_apply(d):
+    """Write the values of mix d that differ from now; journal the old ones (safety pad)."""
+    g = _journal_group("mix A/B", point=True)
+    n, skipped = [0], []
+
+    def put(key, item):
+        if key not in g["keys"]:
+            g["keys"].add(key)
+            g["items"].append(item)
+        n[0] += 1
+
+    tc = mixer.trackCount()
+    for k, (v, p, m) in d.get("mix", {}).items():
+        i = int(k)
+        if i >= tc:
+            continue
+        cv = mixer.getTrackVolume(i)
+        if abs(cv - v) > 1e-6:
+            put(("mixvol", i), ("mixvol", i, cv))
+            mixer.setTrackVolume(i, v, 0)
+        cp = mixer.getTrackPan(i)
+        if abs(cp - p) > 1e-6:
+            put(("mixpan", i), ("mixpan", i, cp))
+            mixer.setTrackPan(i, p, 0)
+        cm = int(bool(mixer.isTrackMuted(i)))
+        if cm != m:
+            put(("mixmute", i), ("mixmute", i, cm))
+            mixer.muteTrack(i, m)
+    cc = channels.channelCount(True)
+    for k, (v, m) in d.get("ch", {}).items():
+        c = int(k)
+        if c >= cc:
+            continue
+        cv = channels.getChannelVolume(c, 0, True)
+        if abs(cv - v) > 1e-6:
+            put(("chvol", c), ("chvol", c, cv))
+            channels.setChannelVolume(c, v, 0, True)
+        cm = int(bool(channels.isChannelMuted(c, True)))
+        if cm != m:
+            put(("chmute", c), ("chmute", c, cm))
+            channels.muteChannel(c, m, True)
+    for k, ent in d.get("fx", {}).items():
+        i, slot = [int(x) for x in k.split(":")]
+        try:
+            ok = plugins.isValid(i, slot) and _hw_plugin_name(i, slot) == ent["name"]
+        except Exception:
+            ok = False
+        if not ok:
+            skipped.append("%s (track %d slot %d moved)" % (ent["name"], i, slot + 1))
+            continue
+        cnt = plugins.getParamCount(i, slot)
+        for p, v in enumerate(ent["v"]):
+            if p >= cnt:
+                break
+            cv = plugins.getParamValue(p, i, slot)
+            if abs(cv - v) > 1e-6:
+                put(("param", i, slot, p), ("param", i, slot, p, cv))
+                plugins.setParamValue(v, p, i, slot, 0)
+    _ab["comp"].clear()   # fader offsets from the plugin A/B no longer apply
+    return n[0], skipped
+
+
+def _mix_flip():
+    _require_editable()
+    st = _mix_state()
+    cur, other = st["on"], 1 - st["on"]
+    st["slots"][cur] = _mix_capture()
+    if st["slots"][other] is None:
+        st["slots"][other] = st["slots"][cur]
+        st["on"] = other
+        _mix_save()
+        msg = "MIX %s (copy of %s) - change things, tap to compare" % ("AB"[other], "AB"[cur])
+        _hint("Awknode " + msg)
+        return {"did": msg, "on": "AB"[other], "changes": 0}
+    n, skipped = _mix_apply(st["slots"][other])
+    st["on"] = other
+    _mix_save()
+    msg = "MIX %s (%d change%s)" % ("AB"[other], n, "" if n == 1 else "s")
+    if skipped:
+        msg += ", %d plugin%s moved" % (len(skipped), "" if len(skipped) == 1 else "s")
+    _hint("Awknode " + msg)
+    return {"did": msg, "on": "AB"[other], "changes": n, "skipped": skipped}
+
+
+def _mix_copy():
+    _require_editable()
+    st = _mix_state()
+    cur, other = st["on"], 1 - st["on"]
+    snap = _mix_capture()
+    st["slots"][cur] = snap
+    st["slots"][other] = snap
+    _mix_save()
+    msg = "MIX copied %s to %s" % ("AB"[cur], "AB"[other])
+    _hint("Awknode " + msg)
+    return {"did": msg, "on": "AB"[cur]}
+
+
+def _cmd_mix_ab_state(req):
+    st = _mix_state()
+    return {"project": st["project"], "on": "AB"[st["on"]],
+            "saved": ["AB"[i] for i in (0, 1) if st["slots"][i] is not None]}
+
+
+def _cmd_mix_ab_clear(req):
+    st = _mix_state()
+    st.update({"on": 0, "slots": [None, None]})
+    _mix_save()
+    return {"cleared": st["project"]}
+
+
+# ---- A/B: flip the focused plugin's own Bypass, level-matched -----------------------
+# FL's mixer-slot bypass can't be read back reliably from a script (fx.bypass is off),
+# but every awk studios plugin (and many others) exposes a "Bypass" parameter. A stored
+# offset (ab.set_offset, measured by the connector's ab.match) moves the track fader
+# while the plugin is bypassed so A and B play at the same level, then puts it back.
+AB_FILE = "ab_offsets.json"
+_ab = {"offsets": None, "comp": {}}   # offsets: {"track:slot": dB}; comp: {"track:slot": (norm before, norm after)}
+
+
+def _ab_offsets():
+    if _ab["offsets"] is None:
+        try:
+            _ab["offsets"] = json.loads(_file_read(os.path.join(FILE_DIR, AB_FILE)))
+        except Exception:
+            _ab["offsets"] = {}
+    return _ab["offsets"]
+
+
+def _ab_bypass_param(idx, slot):
+    name = _hw_plugin_name(idx, slot)
+    key = (name, idx, slot, "\x00bypass")
+    hit = _param_cache.get(key)
+    if hit is None:
+        hit = -1
+        for p in range(min(plugins.getParamCount(idx, slot), PARAM_SCAN_LIMIT)):
+            if str(plugins.getParamName(p, idx, slot)).strip().lower() == "bypass":
+                hit = p
+                break
+        _param_cache[key] = hit
+    return hit, name
+
+
+def _ab_toggle(idx=None, slot=None):
+    _require_editable()
+    if idx is None:
+        fp = _hw_focused_plugin()
+        if fp is None:
+            _hint("Awknode A/B: focus a plugin first")
+            return {"did": "no plugin focused"}
+        idx, slot = fp
+    slot = int(slot)
+    p, name = _ab_bypass_param(idx, slot)
+    if p < 0:
+        _hint("Awknode A/B: %s has no Bypass parameter" % name)
+        return {"did": "no Bypass parameter in %s" % name, "plugin": name}
+    now_bypassed = plugins.getParamValue(p, idx, slot) < 0.5   # was on -> bypass it
+    plugins.setParamValue(1.0 if now_bypassed else 0.0, p, idx, slot, 0)
+    key = "%d:%d" % (idx, slot)
+    comp = None
+    off = _ab_offsets().get(key) if slot >= 0 else None   # only mixer effects (idx = track)
+    if off:
+        if now_bypassed:
+            before = mixer.getTrackVolume(idx, 0)
+            cur = mixer.getTrackVolume(idx, 1)
+            if cur != float("-inf"):
+                _seek_db(lambda v: mixer.setTrackVolume(idx, v, 0), lambda: mixer.getTrackVolume(idx, 1), cur + off)
+                _ab["comp"][key] = (before, mixer.getTrackVolume(idx, 0))
+                comp = off
+        else:
+            was = _ab["comp"].pop(key, None)
+            if was is not None:
+                if abs(mixer.getTrackVolume(idx, 0) - was[1]) < 1e-6:
+                    mixer.setTrackVolume(idx, was[0], 0)   # fader untouched meanwhile: exact restore
+                else:
+                    cur = mixer.getTrackVolume(idx, 1)
+                    _seek_db(lambda v: mixer.setTrackVolume(idx, v, 0), lambda: mixer.getTrackVolume(idx, 1), cur - off)
+                comp = -off
+    state = "BYPASSED (B)" if now_bypassed else "ON (A)"
+    extra = " %+.1f dB matched" % comp if comp else ""
+    _hint("Awknode A/B: %s %s%s" % (name, state, extra))
+    return {"did": "ab %s %s%s" % (name, state, extra), "plugin": name, "index": idx, "slot": slot,
+            "bypassed": now_bypassed, "compensated_db": comp, "offset_db": off}
+
+
+def _cmd_ab_toggle(req):
+    if "index" in req:
+        return _ab_toggle(int(req["index"]), int(req.get("slot", -1)))
+    return _ab_toggle()
+
+
+def _cmd_ab_set_offset(req):
+    key = "%d:%d" % (int(req["index"]), int(req.get("slot", -1)))
+    offs = _ab_offsets()
+    if req.get("db") is None:
+        offs.pop(key, None)
+    else:
+        db = float(req["db"])
+        if not -24.0 <= db <= 24.0:
+            raise ValueError("db must be within +-24")
+        offs[key] = round(db, 2)
+    _atomic_write_json(os.path.join(FILE_DIR, AB_FILE), offs)
+    return {"offsets": offs}
+
+
+def _cmd_ab_state(req):
+    out = {"offsets": _ab_offsets(), "compensating": sorted(_ab["comp"])}
+    if "index" in req:
+        idx, slot = int(req["index"]), int(req.get("slot", -1))
+        p, name = _ab_bypass_param(idx, slot)
+        out.update({"plugin": name, "bypass_param": p,
+                    "bypassed": (plugins.getParamValue(p, idx, slot) >= 0.5) if p >= 0 else None})
+    return out
+
+
 _COMMANDS = {
+    "ab.toggle": _cmd_ab_toggle,
+    "ab.set_offset": _cmd_ab_set_offset,
+    "ab.state": _cmd_ab_state,
+    "mix_ab.flip": lambda req: _mix_flip(),
+    "mix_ab.copy": lambda req: _mix_copy(),
+    "mix_ab.state": _cmd_mix_ab_state,
+    "mix_ab.clear": _cmd_mix_ab_clear,
     "ping": _cmd_ping,
     "info": _cmd_info,
     "mixer.list": _cmd_mixer_list,
@@ -1701,7 +2035,7 @@ def _journal_snapshot(req):
         i = _channel_index(req)
         return ("chvol", i), ("chvol", i, channels.getChannelVolume(i, 0, True))
     if cmd == "channels.mute":
-        i = int(req["channel"])
+        i = _channel_index(req)
         return ("chmute", i), ("chmute", i, int(bool(channels.isChannelMuted(i, True))))
     if cmd == "plugins.set_param":
         idx, slot, p = int(req["index"]), int(req.get("slot", -1)), int(req["param"])
@@ -2550,6 +2884,8 @@ def _hw_pad_hold_hints():
             for c in (_hw["profile"] or {}).get("controls", []):
                 if c["id"] == cid and (c.get("target") or {}).get("tap") == "undo":
                     _hint("Awknode: release = STOP AUDIO")
+                elif c["id"] == cid and (c.get("target") or {}).get("kind") == "mix_ab":
+                    _hint("Awknode MIX: release = copy this mix to the other side")
             _hold_hinted.add(cid)
     _hold_hinted.intersection_update(_pad_down)
 _pad_down = {}  # control id -> press time
@@ -2582,6 +2918,28 @@ def _hw_on_note(event):
         return False
     rec = {"status": "0x%02X" % st, "channel": event.status & 0x0F, "data1": event.data1,
            "data2": event.data2, "control": control["id"], "ts": round(time.time(), 3)}
+    if (control.get("target") or {}).get("kind") == "ab_toggle":
+        if st == 0x90 and event.data2 > 0:
+            try:
+                rec["did"] = _ab_toggle()["did"]
+            except Exception as exc:
+                rec["did"] = "ab error: %s" % exc
+        _hw["seen"].append(rec)
+        del _hw["seen"][:-MAX_SEEN]
+        return True
+    if (control.get("target") or {}).get("kind") == "mix_ab":
+        if st == 0x90 and event.data2 > 0:
+            _pad_down[control["id"]] = time.time()
+            rec["did"] = "mix press"
+        elif st == 0x80 or st == 0x90:
+            held = time.time() - _pad_down.pop(control["id"], time.time())
+            try:
+                rec["did"] = (_mix_flip() if held < TAP_SECONDS else _mix_copy())["did"]
+            except Exception as exc:
+                rec["did"] = "mix error: %s" % exc
+        _hw["seen"].append(rec)
+        del _hw["seen"][:-MAX_SEEN]
+        return True
     if st == 0x90 and event.data2 > 0:
         _pad_down[control["id"]] = time.time()
         _hw_agent_event(control, "press")

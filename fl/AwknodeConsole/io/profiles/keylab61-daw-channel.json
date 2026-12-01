@@ -396,6 +396,26 @@
       "target": {
         "kind": "selected_volume"
       }
+    },
+    {
+      "id": "mix",
+      "label": "Mix A/B - tap: flip between two whole mixes, hold: copy this mix to the other side",
+      "cc": null,
+      "channel": 0,
+      "mode": "button",
+      "target": {
+        "kind": "mix_ab"
+      }
+    },
+    {
+      "id": "ab",
+      "label": "A/B - bypass the focused plugin, level-matched (learn a button, or set a pad note)",
+      "cc": null,
+      "channel": 0,
+      "mode": "button",
+      "target": {
+        "kind": "ab_toggle"
+      }
     }
   ]
 }

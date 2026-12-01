@@ -21,9 +21,9 @@ import sys
 import time
 import uuid
 
-VERSION = "0.2.0"
-HARDWARE_DIR = os.path.join(os.path.expanduser("~"), "Documents", "Image-Line", "FL Studio",
-                            "Settings", "Hardware")
+VERSION = "0.3.2"
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from awk_paths import HARDWARE_DIR  # noqa: E402  (installer-written paths, OneDrive-safe)
 # Every Awknode controller script has its own io folder (FL only allows file IO inside
 # the script's own folder). The live one is whichever started its link most recently.
 CONTROLLERS = ("AwknodeKeyLabEss", "AwknodeConsole")
@@ -59,6 +59,24 @@ class ConsoleError(Exception):
 
 # ---------------------------------------------------------------- transport
 
+def _break_stale(path):
+    """Move a dead holder's lock aside, under a short guard lock so that two
+    waiters can't both break it (the second would move aside the fresh lock
+    the first just took)."""
+    guard = path + ".breaking"
+    try:
+        os.close(os.open(guard, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+    except FileExistsError:
+        if time.time() - os.path.getmtime(guard) > 30:  # breaker died mid-break
+            os.replace(guard, guard + ".stale")
+        return
+    try:
+        if time.time() - os.path.getmtime(path) > 30:  # re-check while guarded
+            os.replace(path, path + ".stale")
+    finally:
+        os.replace(guard, guard + ".done")  # never delete; rename frees the guard
+
+
 def _lock(deadline):
     path = os.path.join(IO_DIR, LOCK)
     while True:
@@ -70,8 +88,7 @@ def _lock(deadline):
         except FileExistsError:
             try:
                 if time.time() - os.path.getmtime(path) > 30:  # holder died
-                    os.replace(path, path + ".stale")
-                    continue
+                    _break_stale(path)  # then retry after the usual short sleep
             except OSError:
                 pass
             if time.time() > deadline:
@@ -218,7 +235,7 @@ EQ_CUT_ORDER = "Gentle 4"  # Stacks' default high-pass slope (24 dB/oct); overri
 
 def _hz(text):
     t = str(text).strip().lower().replace(" ", "")
-    mult = 1000.0 if "khz" in t else 1.0
+    mult = 1000.0 if t.endswith("khz") or t.endswith("k") else 1.0  # "1.5 kHz", "1k"
     num = "".join(c for c in t if c in "0123456789.-")
     return float(num) * mult
 
@@ -301,6 +318,23 @@ try:
 except ImportError:
     awk_audio = None
     _AudioError = ConsoleError
+try:  # snapshots, level-matched A/B, gain staging
+    import awk_mix
+    awk_mix.bind(lambda cmd, args=None, timeout=TIMEOUT: call(cmd, args, timeout), ConsoleError)
+    MACROS.update(awk_mix.MACROS)
+except ImportError:
+    awk_mix = None
+try:  # export/master analysis (numpy) + the export watcher's reports
+    import awk_master
+    import awk_watch
+    import awk_ref
+    MACROS.update(awk_ref.MACROS)
+    MACROS.update(awk_master.MACROS)
+    MACROS.update(awk_watch.MACROS)
+    _MasterError = awk_master.MasterError
+except ImportError:
+    awk_master = awk_watch = awk_ref = None
+    _MasterError = ConsoleError
 
 MACRO_HELP = {
     "eq.cut": "track, freq Hz, order?, band? -> low/high cut on the track's Parametric EQ 2",
@@ -318,6 +352,24 @@ MACRO_HELP = {
     "audio.melody": "path, bpm?, name? -> melody to .mid (best on a solo stem)",
     "notes.paste": "notes:[{pitch,start,length,velocity}] (beats), name?, bpm?, mode?:replace|add "
                    "-> .mid + piano-roll script 'Awknode Paste'",
+    "audio.master": "path, ref_path? -> BS.1770 LUFS (I/S/M, LRA), true peak, PLR, clipping, DC, "
+                    "stereo/mono checks, tonal balance + tilt, streaming preview, warnings (+ vs reference)",
+    "exports.latest": "n?:5 -> newest export-watcher reports (beats folder): headline, warnings, numbers",
+    "ref.list": "genre? -> the reference library (NAS 'references' folder; subfolders = genres)",
+    "ref.compare": "path?:latest export, ref?:name, genre?, n?:3 -> tonal/dynamics/width vs references, "
+                   "EQ moves; writes a page in Exports\\refs",
+    "ref.scan": "max?:5 -> analyse new reference tracks now",
+    "snap.save": "name, plugins?:awk|all|none, note?, overwrite? -> save the mix (mixer, channels, routes, plugin params)",
+    "snap.list": "-> this project's snapshots + the last recalled",
+    "snap.diff": "a, b?:current -> what changed between two snapshots",
+    "snap.recall": "name, apply?:false, parts?:[mixer,channels,plugins,routes] -> back to a snapshot (one undo group)",
+    "snap.flip": "a, b -> recall whichever of the two wasn't recalled last (A/B two mixes)",
+    "ab.toggle": "track?, slot?|plugin? -> flip the plugin's Bypass (focused plugin if no track), level-matched",
+    "ab.match": "track, slot|plugin, ms?:3000 -> while playing: measure on vs bypassed, store the offset",
+    "ab.clear": "track, slot|plugin -> forget the stored A/B offset",
+    "mix.gainstage": "ms?:4000, track_peak_db?:-10, bus_peak_db?:-6, apply?:false -> while playing: "
+                     "pre-fader peaks per track, balance-neutral trims (channel up/down, fader the other way); "
+                     "opens a report page (Documents\\Awknode\\Reports) with a notification",
 }
 
 
@@ -366,6 +418,8 @@ def _reply(out, mid, result=None, error=None):
 
 def handle(msg):
     """One JSON-RPC message -> (result, error) or None for notifications."""
+    if not isinstance(msg, dict):
+        return None, {"code": -32600, "message": "invalid request: expected a JSON object"}
     method = msg.get("method")
     if "id" not in msg:
         return None
@@ -384,8 +438,11 @@ def handle(msg):
         try:
             res = _tool(p.get("name"), p.get("arguments") or {})
             return {"content": [{"type": "text", "text": json.dumps(res, indent=1)}], "isError": False}, None
-        except (ConsoleError, _AudioError, KeyError, ValueError, TypeError, OSError) as exc:
+        except (ConsoleError, _AudioError, _MasterError, KeyError, ValueError, TypeError, OSError) as exc:
             return {"content": [{"type": "text", "text": "error: %s" % exc}], "isError": True}, None
+        except Exception as exc:  # any other bug: report it to the agent, keep the server alive
+            return {"content": [{"type": "text", "text": "error: internal %s: %s" % (type(exc).__name__, exc)}],
+                    "isError": True}, None
     return None, {"code": -32601, "message": "method not found: %s" % method}
 
 
@@ -401,9 +458,12 @@ def serve(inp=None, out=None):
         except ValueError:
             _reply(out, None, error={"code": -32700, "message": "parse error"})
             continue
-        r = handle(msg)
+        try:
+            r = handle(msg)
+        except Exception as exc:  # never let one bad message stop the server
+            r = None, {"code": -32603, "message": "internal error: %s: %s" % (type(exc).__name__, exc)}
         if r is not None:
-            _reply(out, msg.get("id"), *r)
+            _reply(out, msg.get("id") if isinstance(msg, dict) else None, *r)
 
 
 def main(argv):
@@ -412,10 +472,14 @@ def main(argv):
         return 0
     if len(argv) >= 3 and argv[1] == "call":
         raw = argv[3] if len(argv) > 3 else "{}"
-        if raw.startswith("@"):  # @file.json: long args without shell quoting pain
-            with open(raw[1:], encoding="utf-8") as f:
-                raw = f.read()
-        args = json.loads(raw)
+        try:
+            if raw.startswith("@"):  # @file.json: long args without shell quoting pain
+                with open(raw[1:], encoding="utf-8") as f:
+                    raw = f.read()
+            args = json.loads(raw)
+        except (OSError, ValueError) as exc:
+            print("error: bad args: %s" % exc, file=sys.stderr)
+            return 2
         try:
             fn = MACROS.get(argv[2])
             print(json.dumps(fn(args) if fn else call(argv[2], args), indent=1))
